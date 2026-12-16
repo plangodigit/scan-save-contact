@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="mr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ff3333">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Punepoona">
+<title>Punepoona - Scan & Save Contact</title>
+<style>
+  :root { --red:#ff3333; --text:#222; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Noto Sans Devanagari",sans-serif; color:var(--text); background:#fafafa; padding-bottom:env(safe-area-inset-bottom,0px); }
+  header { background:var(--red); color:#fff; padding:env(safe-area-inset-top,0px) 16px 14px; display:flex; align-items:center; gap:10px; }
+  header img { height:40px; width:40px; border-radius:50%; background:#fff; }
+  header h1 { font-size:18px; margin:0; }
+  main { padding:16px; max-width:640px; margin:auto; }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .btn { background:var(--red); color:#fff; border:0; border-radius:12px; padding:14px 10px; font-size:16px; cursor:pointer; }
+  .btn.sec { background:#fff; color:var(--red); border:2px solid var(--red); }
+  .btn:disabled { opacity:.5; }
+  .full { width:100%; margin-top:10px; }
+  input[type=file] { display:none; }
+  #status { font-size:14px; color:#555; min-height:22px; margin:12px 0; white-space:pre-line; }
+  .card { background:#fff; border-radius:12px; padding:12px; margin:10px 0; box-shadow:0 1px 4px rgba(0,0,0,.1); }
+  .card label { font-size:12px; color:#666; display:block; margin-top:8px; }
+  .card input { width:100%; padding:10px; font-size:16px; border:1px solid #ccc; border-radius:8px; }
+  .row { display:flex; justify-content:space-between; align-items:center; }
+  .del { background:none; border:0; color:#c00; font-size:14px; cursor:pointer; }
+  .hint { font-size:12px; color:#888; margin-top:18px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="logo.png" alt="" onerror="this.remove()">
+  <h1>Punepoona · Scan & Save Contact</h1>
+</header>
+
+<main>
+  <div class="btns">
+    <button class="btn" id="camBtn">📷 कॅमेरा</button>
+    <button class="btn sec" id="fileBtn">🖼️ फोटो / PDF</button>
+  </div>
+  <input type="file" id="camInput" accept="image/*" capture="environment">
+  <input type="file" id="fileInput" accept="image/*,application/pdf" multiple>
+
+  <div id="status">फोटो काढा किंवा फोटो/PDF निवडा.</div>
+
+  <div id="list"></div>
+
+  <button class="btn sec full" id="addBtn" hidden>+ नवीन कॉन्टॅक्ट जोडा</button>
+  <button class="btn full" id="saveBtn" disabled>📇 Contacts फाइल तयार करा</button>
+
+  <p class="hint">टीप: पहिल्यांदा OCR साठी इंटरनेट लागते. तुमचे फोटो कोणत्याही server ला पाठवले जात नाहीत, सगळी प्रक्रिया तुमच्या फोनवरच होते. सेव्ह करण्याआधी नाव, कंपनी व नंबर नक्की तपासा.</p>
+</main>
+
+<script>
+const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+let records = [];
+const cache = {};
+
+const $ = id => document.getElementById(id);
+const setStatus = t => $('status').textContent = t;
+const htmlEsc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+
+function loadScript(src) {
+  if (!cache[src]) {
+    cache[src] = new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = res;
+      s.onerror = () => { delete cache[src]; rej(new Error('लायब्ररी लोड होत नाही, इंटरनेट तपासा')); };
+      document.head.appendChild(s);
+    });
+  }
+  return cache[src];
+}
+
+/* ---------- OCR ---------- */
+async function ocr(input) {
+  await loadScript(TESS);
+  const r = await Tesseract.recognize(input, 'eng+mar+hin', {
+    logger: m => { if (m.status === 'recognizing text') setStatus('OCR ' + Math.round(m.progress * 100) + '%'); }
+  });
+  return r.data.text;
+}
+
+/* ---------- PDF (text layer first, OCR if scanned) ---------- */
+async function pdfText(file) {
+  await loadScript(PDFJS);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  let out = '';
+  for (let p = 1; p <= pdf.numPages; p++) {
+    setStatus('PDF पान ' + p + ' / ' + pdf.numPages);
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    let t = '', lastY = null;
+    for (const it of tc.items) {
+      const y = Math.round(it.transform[5]);
+      if (lastY !== null && Math.abs(y - lastY) > 2) t += '\n';
+      t += it.str + ' ';
+      lastY = y;
+    }
+    if (t.replace(/\s/g, '').length < 15) {
+      const vp = page.getViewport({ scale: 2 });
+      const c = document.createElement('canvas');
+      c.width = vp.width; c.height = vp.height;
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      t = await ocr(c);
+    }
+    out += t + '\n';
+  }
+  return out;
+}
+
+/* ---------- Phone: keep country code, default +91 for Indian mobiles ---------- */
+function normPhone(raw) {
+  const s = raw.trim();
+  let d = s.replace(/\D/g, '');
+  if (s.startsWith('00')) d = d.slice(2);
+  if (d.length < 8 || d.length > 15) return null;
+  if (d.length === 10 && /^[6-9]/.test(d)) return '+91' + d;
+  if (d.length === 11 && d[0] === '0' && /^[6-9]/.test(d.slice(1))) return '+91' + d.slice(1);
+  const mobile = d.slice(-10), prefix = d.slice(0, -10);
+  if (/^[6-9]/.test(mobile) && (prefix === '' || (prefix.endsWith('91') && prefix.length <= 4))) return '+91' + mobile;
+  return '+' + d;
+}
+
+/* ---------- Email: OCR often reads letter o instead of digit 0 inside numbers ---------- */
+function fixEmail(e) {
+  const at = e.indexOf('@');
+  if (at < 1) return e;
+  const local = e.slice(0, at).split('.').map(tok => /\d/.test(tok) ? tok.replace(/o/gi, '0') : tok).join('.');
+  return local + e.slice(at);
+}
+
+/* ---------- Text helpers ---------- */
+const PHONE_RES = [
+  /\+\d{1,3}(?:[\s\-]?\d){7,12}/g,
+  /(?<!\d)(?:\+?\d{1,3}[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)/g
+];
+const EMAIL_RE = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g;
+const LABELS = /\b(mob|mobile|ph|phone|tel|telephone|cell|email|e-?mail|name|fax|office|off|res|contact|whatsapp|wa|dr|mr|mrs|ms|sh|smt|web|website)\b/gi;
+
+const COMPANY_RE = /\b(limited|ltd|pvt|private|llp|company|co|corporation|corp|services?|solutions?|enterprises?|associates?|agency|insurance|bank|finance|clinic|hospital|traders?|industries|group|institute|academy|school|college|foundation|trust|technologies|systems|consultants?|consultancy|studio|works|stores?|centre|center|labs?|pharma|motors|realty|builders|developers)\b/i;
+const ADDR_RE = /\b(shop|floor|square|road|rd|nagar|street|st|lane|marg|sector|plot|building|bldg|near|opp|pune|mumbai|city|dist|pin|tower|complex|chowk|peth|wanowrie|lulla)\b/i;
+
+function cleanLine(s) {
+  return s.replace(/\s+/g, ' ')
+          .replace(/\s*@\s*/g, '@')
+          .replace(/([A-Za-z0-9._\-])\s*©\s*(?=[A-Za-z0-9\-]+\.[A-Za-z]{2,})/g, '$1@')
+          .trim();
+}
+
+/* Remove stray OCR characters at the start or end (e.g. "च Bajaj ..." or "... लक") */
+function trimJunk(s) {
+  if (!/[A-Za-z]/.test(s)) return s;
+  const parts = s.split(/\s+/);
+  while (parts.length && !/[A-Za-z]/.test(parts[0])) parts.shift();
+  while (parts.length && !/[A-Za-z]/.test(parts[parts.length - 1])) parts.pop();
+  return parts.join(' ');
+}
+
+function tidy(s) { return trimJunk(s.replace(/[.,;:]+$/, '').replace(/\s+/g, ' ').trim()); }
+
+function isCompanyLine(ln) {
+  return !!ln && COMPANY_RE.test(ln) && !/@|https?:|www\.|\d|\(|\)|formerly|known as/i.test(ln);
+}
+
+function nameCandidate(ln) {
+  if (!ln || /@|https?:|www\.|\d|\(|\)/i.test(ln)) return '';
+  if (/\p{L}{3,}\.(\s|$)/u.test(ln)) return '';     // taglines like "LIFE GOALS. DONE."
+  if (isCompanyLine(ln) || ADDR_RE.test(ln)) return '';
+  const c = ln.replace(LABELS, ' ').replace(/[^\p{L}\s.]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (c.length < 3) return '';
+  const words = c.split(' ').filter(Boolean);
+  if (words.length < 2 || words.length > 5) return '';   // person names have 2+ words
+  return c;
+}
+
+function personNear(lines, i) {
+  for (let k = i; k >= Math.max(0, i - 3); k--) { const n = nameCandidate(lines[k]); if (n) return tidy(n); }
+  for (let k = i + 1; k <= Math.min(lines.length - 1, i + 2); k++) { const n = nameCandidate(lines[k]); if (n) return tidy(n); }
+  return '';
+}
+
+function companyNear(lines, i) {
+  for (let k = Math.max(0, i - 3); k <= Math.min(lines.length - 1, i + 3); k++) {
+    if (isCompanyLine(lines[k])) return tidy(lines[k]);
+  }
+  return '';
+}
+
+/* ---------- Business type (व्यवसायाचे स्वरूप) ---------- */
+const BIZ = [
+  [/insurance|assurance|\blife\b|\bpolicy\b|mutual fund|विमा/i, 'विमा / Insurance सल्लागार'],
+  [/\bbank|finance|financial|\bloans?\b|\bcredit\b|nidhi|securities|broking|broker/i, 'वित्त / Finance'],
+  [/hospital|clinic|doctor|dental|dentist|medical|pharma|chemist|diagnostic|physio|ayurved/i, 'वैद्यकीय / Medical'],
+  [/real ?estate|realty|builders?|developers?|properties|property|construction/i, 'रिअल इस्टेट / Real Estate'],
+  [/restaurant|cafe|hotel|catering|bakery|sweets|dhaba/i, 'हॉटेल / खाद्य'],
+  [/school|college|institute|academy|classes|coaching|tutorial|education/i, 'शिक्षण / Education'],
+  [/advocate|lawyer|attorney|\blegal\b/i, 'कायदा / Legal'],
+  [/chartered|accountant|\bca\b|\btax\b|\bgst\b|audit/i, 'लेखा व कर / Accounts'],
+  [/salon|beauty|parlou?r/i, 'सौंदर्य / Beauty'],
+  [/travel|tours?|tourism|holidays?/i, 'प्रवास / Travel'],
+  [/software|technolog|\bit solutions\b|digital/i, 'IT / Software'],
+  [/electric|plumb|repair|mechanic|garage|motors?/i, 'सेवा / Services']
+];
+function detectBusiness(text) {
+  for (const [re, label] of BIZ) if (re.test(text)) return label;
+  return '';
+}
+
+/* ---------- Parse text into contacts ---------- */
+function buildRecords(text) {
+  const lines = text.split(/\r?\n/).map(cleanLine).filter(Boolean);
+  const full = lines.join(' ');
+  const business = detectBusiness(full);
+  const globalCo = tidy(lines.find(isCompanyLine) || '');
+
+  const phones = [], emails = [];
+  lines.forEach((ln, i) => {
+    const found = new Set();
+    for (const re of PHONE_RES) {
+      for (const m of ln.matchAll(re)) {
+        const n = normPhone(m[0]);
+        if (n && !found.has(n)) { found.add(n); phones.push({ i, n }); }
+      }
+    }
+    for (const m of ln.matchAll(EMAIL_RE)) emails.push({ i, e: fixEmail(m[0].toLowerCase()) });
+  });
+
+  const recs = [], usedEmail = new Set(), seenPhone = new Set();
+
+  for (const p of phones) {
+    if (seenPhone.has(p.n)) continue;
+    seenPhone.add(p.n);
+    const person = personNear(lines, p.i);
+    const company = companyNear(lines, p.i) || globalCo;
+
+    let email = '', best = Infinity;
+    for (const e of emails) {
+      const dist = Math.abs(e.i - p.i);
+      if (dist <= 3 && dist < best && !usedEmail.has(e.e)) { best = dist; email = e.e; }
+    }
+    if (email) usedEmail.add(email);
+    recs.push({ name: person || company, company, business, phone: p.n, email });
+  }
+
+  for (const e of emails) {
+    if (usedEmail.has(e.e)) continue;
+    usedEmail.add(e.e);
+    const person = personNear(lines, e.i);
+    const company = companyNear(lines, e.i) || globalCo;
+    recs.push({ name: person || company, company, business, phone: '', email: e.e });
+  }
+  return recs;
+}
+
+/* ---------- Handle selected files ---------- */
+async function handleFiles(list) {
+  const files = Array.from(list);
+  if (!files.length) return;
+  let all = '';
+  try {
+    for (const f of files) {
+      setStatus('वाचत आहे: ' + f.name);
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) all += await pdfText(f) + '\n';
+      else all += await ocr(f) + '\n';
+    }
+    const found = buildRecords(all);
+    records = records.concat(found);
+    setStatus(found.length
+      ? found.length + ' कॉन्टॅक्ट सापडले. खाली तपासून बदल करा.'
+      : 'नंबर किंवा ईमेल सापडला नाही. फोटो अधिक स्पष्ट घेऊन पुन्हा प्रयत्न करा.');
+  } catch (err) {
+    setStatus('त्रुटी: ' + err.message);
+  }
+  render();
+}
+
+/* ---------- Review UI ---------- */
+function render() {
+  const box = $('list');
+  box.innerHTML = '';
+  records.forEach((r, i) => {
+    const d = document.createElement('div');
+    d.className = 'card';
+    d.innerHTML = `
+      <div class="row"><b>कॉन्टॅक्ट ${i + 1}</b><button class="del" data-i="${i}">काढा</button></div>
+      <label>नाव (व्यक्ती किंवा कंपनी)</label><input data-i="${i}" data-k="name" value="${htmlEsc(r.name)}">
+      <label>कंपनी</label><input data-i="${i}" data-k="company" value="${htmlEsc(r.company)}">
+      <label>व्यवसायाचे स्वरूप</label><input data-i="${i}" data-k="business" value="${htmlEsc(r.business)}">
+      <label>मोबाईल (देश कोडसह)</label><input data-i="${i}" data-k="phone" value="${htmlEsc(r.phone)}">
+      <label>ईमेल</label><input data-i="${i}" data-k="email" value="${htmlEsc(r.email)}">`;
+    box.appendChild(d);
+  });
+  $('saveBtn').disabled = records.length === 0;
+  $('addBtn').hidden = false;
+}
+
+$('list').addEventListener('input', e => {
+  const i = e.target.dataset.i;
+  if (i === undefined) return;
+  records[i][e.target.dataset.k] = e.target.value.trim();
+});
+$('list').addEventListener('click', e => {
+  if (e.target.classList.contains('del')) {
+    records.splice(Number(e.target.dataset.i), 1);
+    render();
+  }
+});
+$('addBtn').onclick = () => {
+  records.push({ name: '', company: '', business: '', phone: '', email: '' });
+  render();
+};
+
+/* ---------- vCard ---------- */
+function vcard(r) {
+  const esc = s => String(s).replace(/\\/g, '\\\\').replace(/,/g, '\\,').replace(/;/g, '\\;').replace(/\n/g, '\\n');
+  const name = r.name || r.company || r.phone || r.email;
+  let v = 'BEGIN:VCARD\r\nVERSION:3.0\r\n';
+  v += 'N:;' + esc(name) + ';;;\r\n';
+  v += 'FN:' + esc(name) + '\r\n';
+  if (r.company) v += 'ORG:' + esc(r.company) + '\r\n';
+  if (r.business) v += 'NOTE:व्यवसाय: ' + esc(r.business) + '\r\n';
+  if (r.phone) v += 'TEL;TYPE=CELL:' + r.phone + '\r\n';
+  if (r.email) v += 'EMAIL;TYPE=INTERNET:' + r.email + '\r\n';
+  v += 'END:VCARD\r\n';
+  return v;
+}
+
+$('saveBtn').onclick = async () => {
+  const valid = records.filter(r => (r.phone || r.email) && (r.name || r.company || r.phone || r.email));
+  if (!valid.length) { setStatus('किमान एक नंबर किंवा ईमेल भरा.'); return; }
+  const file = new File([valid.map(vcard).join('')], 'contacts.vcf', { type: 'text/vcard' });
+
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'Contacts' });
+      setStatus('शेअर मेनूमधून "Save to Contacts" किंवा "Add to Contacts" निवडा.');
+      return;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+  }
+
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'contacts.vcf';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  setStatus(valid.length + ' कॉन्टॅक्ट तयार झाले. डाउनलोड झालेली contacts.vcf फाइल उघडा आणि "Add All Contacts" दाबा.');
+};
+
+/* ---------- Buttons ---------- */
+$('camBtn').onclick = () => $('camInput').click();
+$('fileBtn').onclick = () => $('fileInput').click();
+['camInput', 'fileInput'].forEach(id => {
+  $(id).addEventListener('change', e => {
+    const files = Array.from(e.target.files);
+    e.target.value = '';
+    handleFiles(files);
+  });
+});
+</script>
+</body>
+</html>
