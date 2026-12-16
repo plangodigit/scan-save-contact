@@ -14,11 +14,25 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Flutter project if missing
+      - name: Generate Android folder and default main.dart
         run: |
           if [ ! -d android ]; then
-            flutter create --project-name scan_save_contact --org in.punepoona .
+            flutter create --platforms android --project-name scan_save_contact --org in.punepoona tmp_app
+            cp -r tmp_app/android .
           fi
+          if [ ! -f lib/main.dart ]; then
+            mkdir -p lib
+            cp tmp_app/lib/main.dart lib/main.dart
+          fi
+          rm -rf tmp_app
+
+      - name: Add contact permissions and app name
+        run: |
+          sed -i 's|<application|<uses-permission android:name="android.permission.READ_CONTACTS"/>\n    <uses-permission android:name="android.permission.WRITE_CONTACTS"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+          sed -i 's|android:label="[^"]*"|android:label="Punepoona"|' android/app/src/main/AndroidManifest.xml
+
+      - name: Get packages
+        run: flutter pub get
 
       - name: Build APK
         run: flutter build apk --release
