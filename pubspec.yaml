@@ -1,0 +1,24 @@
+name: scan_save_contact
+description: Scan name, mobile and email from photo or PDF and save contacts.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  google_mlkit_text_recognition: ^0.13.0
+  image_picker: ^1.1.2
+  pdfx: ^2.6.0
+  flutter_contacts: ^1.1.9
+  share_plus: ^10.0.0
+  path_provider: ^2.1.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
