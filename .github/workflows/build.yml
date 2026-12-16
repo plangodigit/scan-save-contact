@@ -14,7 +14,10 @@ jobs:
         with:
           channel: stable
 
-      - name: Create Android project files
+      - name: Remove old build files
+        run: rm -rf lib android build
+
+      - name: Create fresh Flutter project files
         run: flutter create --project-name scan_save_contact --org in.punepoona .
 
       - name: Get packages
